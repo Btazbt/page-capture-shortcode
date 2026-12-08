@@ -3,8 +3,8 @@
 if (!defined('WP_UNINSTALL_PLUGIN')) {
     exit;
 }
-wp_clear_scheduled_hook('simplepints_snapshot_capture');
-wp_clear_scheduled_hook('simplepints_snapshot_first_run');
-delete_option('simplepints_snapshot_options');
-delete_option('simplepints_snapshot_state');
-delete_option('simplepints_snapshot_lock');
+wp_clear_scheduled_hook('page_capture_capture');
+wp_clear_scheduled_hook('page_capture_first_run');
+delete_option('page_capture_options');
+delete_option('page_capture_state');
+delete_option('page_capture_lock');
