@@ -5,8 +5,8 @@ A WordPress plugin ("Page Capture Shortcode") that takes a scheduled screenshot 
 - Captures a page on a WP-Cron schedule (5, 15, 30 or 60 minutes, or off).
 - Has a **Refresh now** button under **Settings > Page Capture**.
 - Lets you set the URL, size, full-page mode, JPG quality, render wait, Chrome path, and the output folder and file name inside uploads.
-- Writes the image atomically to `wp-content/uploads/SimplePintsImage/simplepints.jpg` by default (configurable, always kept inside uploads).
-- Shows it with `[page_capture]` (add `link="0"` to drop the link to the live page). The older `[simplepints_snapshot]` shortcode still works as an alias.
+- Writes the image atomically to `wp-content/uploads/page-capture/page-capture.jpg` by default (configurable, always kept inside uploads).
+- Shows it with `[page_capture]` (add `link="0"` to drop the link to the live page).
 
 ## Requirements
 - PHP with `proc_open` and GD (Imagick is optional).
@@ -15,6 +15,9 @@ A WordPress plugin ("Page Capture Shortcode") that takes a scheduled screenshot 
 ## Install
 Copy the `page-capture-shortcode` folder into `wp-content/plugins/` and activate it.
 
-If the earlier "SimplePints Snapshot" plugin was used, activating this plugin copies its saved settings and status (`simplepints_snapshot_options`, `simplepints_snapshot_state`) into `page_capture_options` and `page_capture_state` when those don't exist yet. Then deactivate the old plugin so its scheduled event is cleared.
-
 Note that WP-Cron only runs when the site gets visits.
+
+## Changelog
+- **1.1.1**: Default output location is now `wp-content/uploads/page-capture/page-capture.jpg` (sites that saved their own output folder and file name keep them). Removed the `[simplepints_snapshot]` shortcode alias and the migration code for the earlier plugin's options.
+- **1.1.0**: Renamed to Page Capture Shortcode. New option, cron and settings names; output folder and file name became settings.
+- **1.0.0**: First release.

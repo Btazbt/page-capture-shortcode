@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Page Capture Shortcode
  * Description:       Keeps a fresh picture of a web page by calling headless Chrome from WP-Cron. Show it with [page_capture].
- * Version:           1.1.0
+ * Version:           1.1.1
  * Requires PHP:      7.4
  * Author:            Brian C Thompson
  * License:           GPL-2.0-or-later
@@ -21,12 +21,9 @@ final class Page_Capture_Shortcode
     const HOOK_FIRST = 'page_capture_first_run';
     const LOCK      = 'page_capture_lock';
     const PAGE_SLUG = 'page-capture';
-    const SUBDIR    = 'SimplePintsImage';   // default output folder inside uploads
-    const BASENAME  = 'simplepints';        // default output file name (without extension)
+    const SUBDIR    = 'page-capture';       // default output folder inside uploads
+    const BASENAME  = 'page-capture';       // default output file name (without extension)
 
-    // Options written by the earlier "SimplePints Snapshot" plugin, copied over on activation.
-    const OLD_OPT   = 'simplepints_snapshot_options';
-    const OLD_STATE = 'simplepints_snapshot_state';
     const TIMEOUT   = 60;   // seconds Chrome may run before it is killed
     const LOCK_TTL  = 150;  // seconds before a stuck lock is considered stale
 
@@ -43,7 +40,6 @@ final class Page_Capture_Shortcode
         add_action('update_option_' . self::OPT, [__CLASS__, 'sync_schedule']);
         add_action('add_option_' . self::OPT, [__CLASS__, 'sync_schedule']);
         add_shortcode('page_capture', [__CLASS__, 'shortcode']);
-        add_shortcode('simplepints_snapshot', [__CLASS__, 'shortcode']); // backward-compatible alias
 
         if (is_admin()) {
             add_action('admin_menu', [__CLASS__, 'admin_menu']);
@@ -97,33 +93,8 @@ final class Page_Capture_Shortcode
     /* Activation / WP-Cron                                                */
     /* ------------------------------------------------------------------ */
 
-    /**
-     * Copy settings and status from the earlier "SimplePints Snapshot" plugin.
-     * Returns a list of what was copied.
-     */
-    public static function migrate_from_old()
-    {
-        $done = [];
-        $old_opt = get_option(self::OLD_OPT, null);
-        if (is_array($old_opt)) {
-            $merged = wp_parse_args($old_opt, self::defaults());
-            // Only migrate once: never overwrite settings already saved in the new option.
-            if (get_option(self::OPT, null) === null) {
-                add_option(self::OPT, $merged, '', false);
-                $done[] = self::OLD_OPT . ' -> ' . self::OPT;
-            }
-        }
-        $old_state = get_option(self::OLD_STATE, null);
-        if (is_array($old_state) && get_option(self::STATE, null) === null) {
-            add_option(self::STATE, $old_state, '', false);
-            $done[] = self::OLD_STATE . ' -> ' . self::STATE;
-        }
-        return $done;
-    }
-
     public static function activate()
     {
-        self::migrate_from_old();
         if (get_option(self::OPT, null) === null) {
             add_option(self::OPT, self::defaults());
         }
@@ -1097,7 +1068,7 @@ final class Page_Capture_Shortcode
             </form>
 
             <h2>Show it on a page</h2>
-            <p>Add the shortcode <code>[page_capture]</code> to a page or a Shortcode block. The older <code>[simplepints_snapshot]</code> still works as an alias. Options:
+            <p>Add the shortcode <code>[page_capture]</code> to a page or a Shortcode block. Options:
                 <code>link="0"</code> to remove the link to the live page, <code>alt="..."</code>, <code>class="..."</code>.
                 The shortcode only displays the saved picture; it never takes a new one while a page loads.</p>
         </div>
