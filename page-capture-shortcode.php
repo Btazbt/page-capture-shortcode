@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Page Capture Shortcode
  * Description:       Keeps a fresh picture of a web page by calling headless Chrome from WP-Cron. Show it with [page_capture].
- * Version:           1.1.1
+ * Version:           1.1.2
  * Requires PHP:      7.4
  * Author:            Brian C Thompson
  * License:           GPL-2.0-or-later
@@ -217,7 +217,168 @@ final class Page_Capture_Shortcode
         }
         update_option(self::STATE, $state, false);
 
+        if (!empty($res['ok'])) {
+            self::clear_boost_page_cache();
+        }
+
         return $res;
+    }
+
+    /**
+     * Drop cached HTML that still has the previous image URL.
+     *
+     * Runs after every successful capture (WP-Cron and Refresh now). When Jetpack
+     * Boost is active and its page cache module is on, clears just the published
+     * pages that contain [page_capture]. If that list is not reliable (the
+     * shortcode is in a widget, a template, or another place without its own
+     * public URL, or it cannot be found — clears the whole cache instead.
+     * Does nothing when Boost is missing, the module is off, or the
+     * page_capture_clear_page_cache filter returns false.
+     */
+    private static function clear_boost_page_cache()
+    {
+        if (!apply_filters('page_capture_clear_page_cache', true)) {
+            return;
+        }
+        if (!self::boost_page_cache_enabled()) {
+            return;
+        }
+
+        try {
+            $ids = self::shortcode_page_ids();
+            if (is_array($ids) && $ids && self::boost_clear_posts($ids)) {
+                return;
+            }
+            self::boost_clear_all();
+        } catch (Throwable $e) {
+            // A cache clear must not turn a successful capture into a failure.
+        }
+    }
+
+    /**
+     * True when Jetpack Boost is loaded and its page cache module is enabled.
+     * Reads Boost's own status API, then the option names that API writes.
+     */
+    private static function boost_page_cache_enabled()
+    {
+        if (!defined('JETPACK_BOOST_VERSION')) {
+            return false;
+        }
+
+        $status_class = 'Automattic\\Jetpack_Boost\\Lib\\Status';
+        if (class_exists($status_class)) {
+            try {
+                $status = new $status_class('page_cache');
+                if (is_object($status) && method_exists($status, 'is_enabled')) {
+                    return (bool) $status->is_enabled();
+                }
+                if (is_object($status) && method_exists($status, 'get')) {
+                    return (bool) $status->get();
+                }
+            } catch (Throwable $e) {
+                return false;
+            }
+        }
+
+        return (bool) get_option('jetpack_boost_status_page-cache')
+            || (bool) get_option('jetpack_boost_status_page_cache');
+    }
+
+    /**
+     * Published, viewable post IDs whose content contains the shortcode.
+     * Null when the shortcode is absent from post content, or also appears in a
+     * widget or in content that is not a single public URL.
+     *
+     * @return int[]|null
+     */
+    private static function shortcode_page_ids()
+    {
+        global $wpdb;
+        if (!isset($wpdb->posts, $wpdb->options)) {
+            return null;
+        }
+
+        $like = '%' . $wpdb->esc_like('[page_capture') . '%';
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT ID, post_type FROM {$wpdb->posts} WHERE post_status = 'publish' AND post_content LIKE %s",
+            $like
+        ));
+        if (!is_array($rows) || !$rows) {
+            return null;
+        }
+
+        $in_widget = $wpdb->get_var($wpdb->prepare(
+            "SELECT option_id FROM {$wpdb->options} WHERE option_name LIKE %s AND option_value LIKE %s LIMIT 1",
+            $wpdb->esc_like('widget_') . '%',
+            $like
+        ));
+        if ($in_widget) {
+            return null;
+        }
+
+        $ids = [];
+        foreach ($rows as $row) {
+            $type = isset($row->post_type) ? (string) $row->post_type : '';
+            if ($type === '' || !function_exists('is_post_type_viewable') || !is_post_type_viewable($type)) {
+                return null;
+            }
+            $ids[] = (int) $row->ID;
+        }
+        return $ids ? $ids : null;
+    }
+
+    /**
+     * Clear Boost's cache for specific posts. Returns false when this Boost
+     * install has no per-post clear, so the caller can clear everything.
+     *
+     * @param int[] $ids
+     */
+    private static function boost_clear_posts(array $ids)
+    {
+        if (has_action('jetpack_boost_clear_page_cache_post')) {
+            foreach ($ids as $id) {
+                do_action('jetpack_boost_clear_page_cache_post', (int) $id);
+            }
+            return true;
+        }
+
+        $cache = self::boost_cache_instance();
+        if (!$cache || !method_exists($cache, 'delete_post_cache')) {
+            return false;
+        }
+        foreach ($ids as $id) {
+            $post = get_post((int) $id);
+            if ($post) {
+                $cache->delete_post_cache($post);
+            }
+        }
+        return true;
+    }
+
+    private static function boost_clear_all()
+    {
+        if (has_action('jetpack_boost_clear_page_cache_all')) {
+            do_action('jetpack_boost_clear_page_cache_all');
+            return;
+        }
+
+        $cache = self::boost_cache_instance();
+        if ($cache && method_exists($cache, 'delete_recursive')) {
+            $cache->delete_recursive(home_url());
+        }
+    }
+
+    /**
+     * Boost_Cache is loaded by the page-cache drop-in, not by the autoloader.
+     * class_exists is false when that file was never included.
+     */
+    private static function boost_cache_instance()
+    {
+        $class = 'Automattic\\Jetpack_Boost\\Modules\\Optimizations\\Page_Cache\\Pre_WordPress\\Boost_Cache';
+        if (!class_exists($class)) {
+            return null;
+        }
+        return new $class();
     }
 
     private static function fail($msg)
@@ -1017,7 +1178,7 @@ final class Page_Capture_Shortcode
                 <input type="hidden" name="action" value="page_capture_refresh">
                 <?php wp_nonce_field('page_capture_refresh'); ?>
                 <?php submit_button('Refresh now', 'primary', 'submit', false); ?>
-                <span class="description">Takes a new picture right away. This can take 10 to 60 seconds.</span>
+                <span class="description">Takes a new picture right away. This can take 10 to 60 seconds. When Jetpack Boost&rsquo;s page cache is on, cached pages that show this image are cleared too.</span>
             </form>
 
             <?php if ($img) : ?>

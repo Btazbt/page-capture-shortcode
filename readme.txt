@@ -1,7 +1,7 @@
 === Page Capture Shortcode ===
 Contributors: Brian C Thompson
 Requires PHP: 7.4
-Stable tag: 1.1.1
+Stable tag: 1.1.2
 License: GPLv2 or later
 
 Keeps a picture of a web page up to date using headless Chrome and WP-Cron.
@@ -15,7 +15,15 @@ Full page: Chrome's --screenshot flag only captures the window. With "Full page"
 opens the page through Chrome's DevTools pipe to read its real height, then takes the screenshot with a window
 that tall (capped at the configured maximum). If measuring fails it falls back to the window height.
 
+After a successful capture, the Jetpack Boost page cache is cleared when Boost is active and its page
+cache module is on. Pages that contain [page_capture] are cleared on their own when that list is reliable;
+otherwise the whole cache is cleared. Filter page_capture_clear_page_cache (default true) turns this off.
+
 == Changelog ==
+
+= 1.1.2 =
+* After a successful capture, clear the Jetpack Boost page cache when that module is on, so a cached
+  page does not keep the previous image URL. Filter: page_capture_clear_page_cache.
 
 = 1.1.1 =
 * Default output location is now wp-content/uploads/page-capture/page-capture.jpg.
