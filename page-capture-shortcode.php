@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Page Capture Shortcode
  * Description:       Keeps a fresh picture of a web page by calling headless Chrome from WP-Cron. Show it with [page_capture].
- * Version:           1.1.2
+ * Version:           1.1.3
  * Requires PHP:      7.4
  * Author:            Brian C Thompson
  * License:           GPL-2.0-or-later
@@ -21,8 +21,8 @@ final class Page_Capture_Shortcode
     const HOOK_FIRST = 'page_capture_first_run';
     const LOCK      = 'page_capture_lock';
     const PAGE_SLUG = 'page-capture';
-    const SUBDIR    = 'page-capture';       // default output folder inside uploads
-    const BASENAME  = 'page-capture';       // default output file name (without extension)
+    const SUBDIR    = 'page-capture';       // example output folder inside uploads (not applied automatically)
+    const BASENAME  = 'page-capture';       // example output file name, without extension (not applied automatically)
 
     const TIMEOUT   = 60;   // seconds Chrome may run before it is killed
     const LOCK_TTL  = 150;  // seconds before a stuck lock is considered stale
@@ -52,7 +52,7 @@ final class Page_Capture_Shortcode
     public static function defaults()
     {
         return [
-            'url'         => 'https://bt.beerprojects.com/simplepints/',
+            'url'         => '',
             'width'       => 1920,
             'height'      => 1080,
             'full_page'   => 1,
@@ -61,15 +61,22 @@ final class Page_Capture_Shortcode
             'interval'    => 15,
             'wait'        => 6,
             'chrome_path' => '',
-            'out_dir'     => self::SUBDIR,
-            'out_name'    => self::BASENAME,
+            'out_dir'     => '',
+            'out_name'    => '',
         ];
     }
 
     public static function options()
     {
         $saved = get_option(self::OPT, []);
-        return wp_parse_args(is_array($saved) ? $saved : [], self::defaults());
+        $o = wp_parse_args(is_array($saved) ? $saved : [], self::defaults());
+        // Read-time only. A saved page_capture_options row is never rewritten here.
+        foreach (['url', 'out_dir', 'out_name'] as $key) {
+            if (!is_string($o[$key] ?? null)) {
+                $o[$key] = '';
+            }
+        }
+        return $o;
     }
 
     public static function state()
@@ -99,8 +106,9 @@ final class Page_Capture_Shortcode
             add_option(self::OPT, self::defaults());
         }
         self::sync_schedule();
-        // Take a first picture shortly after activation.
-        if (!wp_next_scheduled(self::HOOK_FIRST)) {
+        // Take a first picture shortly after activation, once a URL and output path are set.
+        $o = self::options();
+        if (!self::required_settings_blank($o) && !wp_next_scheduled(self::HOOK_FIRST)) {
             wp_schedule_single_event(time() + 20, self::HOOK_FIRST);
         }
     }
@@ -386,33 +394,90 @@ final class Page_Capture_Shortcode
         return ['ok' => false, 'message' => $msg];
     }
 
+    /** True when the page URL, output folder, or output file name is still blank. */
+    private static function required_settings_blank(array $o)
+    {
+        foreach (['url', 'out_dir', 'out_name'] as $key) {
+            if (trim((string) ($o[$key] ?? '')) === '') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Example image path shown in settings and status messages. Not a fallback location. */
+    private static function example_output_path()
+    {
+        return 'wp-content/uploads/' . self::SUBDIR . '/' . self::BASENAME . '.jpg';
+    }
+
+    private static function blank_settings_message()
+    {
+        return 'Set the page URL, output folder, and output file name before capturing. '
+            . 'Example: https://example.com/page/ with folder ' . self::SUBDIR
+            . ' and file name ' . self::BASENAME
+            . ', which saves ' . self::example_output_path() . '.';
+    }
+
+    /**
+     * True when $dir is a folder inside uploads, and not the uploads folder itself.
+     * A directory that does not exist yet is allowed when its path is still inside uploads.
+     */
+    private static function path_is_uploads_subdir($dir)
+    {
+        $dirs = wp_upload_dir(null, false);
+        $root = isset($dirs['basedir']) ? rtrim(str_replace('\\', '/', (string) $dirs['basedir']), '/') : '';
+        $dir  = rtrim(str_replace('\\', '/', (string) $dir), '/');
+        if ($root === '' || $dir === '' || $dir === $root) {
+            return false;
+        }
+        if (strpos($dir . '/', $root . '/') !== 0) {
+            return false;
+        }
+        $real_root = realpath($root);
+        $real_dir  = realpath($dir);
+        if ($real_root !== false && $real_dir !== false) {
+            $rr = rtrim(str_replace('\\', '/', $real_root), '/');
+            $rd = str_replace('\\', '/', $real_dir);
+            if ($rd === $rr || strpos($rd . '/', $rr . '/') !== 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static function do_capture(array $o)
     {
-        // 1. Validate settings.
-        $url   = isset($o['url']) ? trim((string) $o['url']) : '';
+        // 1. Validate settings before Chrome starts and before any file is created.
+        if (self::required_settings_blank($o)) {
+            return self::fail(self::blank_settings_message());
+        }
+
+        $url   = trim((string) $o['url']);
         $parts = wp_parse_url($url);
-        if (!$parts || empty($parts['scheme']) || empty($parts['host'])
-            || !in_array(strtolower($parts['scheme']), ['http', 'https'], true)
+        if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])
+            || !in_array(strtolower((string) $parts['scheme']), ['http', 'https'], true)
             || !filter_var($url, FILTER_VALIDATE_URL)) {
             return self::fail('The target URL must be a valid http or https address.');
         }
+
+        $loc = self::output_location($o);
+        if (!$loc || empty($loc['name']) || !self::path_is_uploads_subdir($loc['dir'] ?? '')) {
+            return self::fail('The output folder or file name setting is not a safe path inside the uploads folder.');
+        }
+        $dir  = $loc['dir'];
+        $base = $loc['name'];
 
         $disabled = array_map('trim', explode(',', (string) ini_get('disable_functions')));
         if (!function_exists('proc_open') || in_array('proc_open', $disabled, true)) {
             return self::fail('PHP proc_open() is disabled on this server, so Chrome cannot be started.');
         }
 
-        $chrome = self::resolve_chrome($o['chrome_path']);
+        $chrome = self::resolve_chrome($o['chrome_path'] ?? '');
         if (!$chrome) {
             return self::fail('Chrome was not found or is not executable by the web server user. Set the Chrome path in the settings.');
         }
 
-        $loc = self::output_location($o);
-        if (!$loc) {
-            return self::fail('The output folder or file name setting is not a safe path inside the uploads folder.');
-        }
-        $dir  = $loc['dir'];
-        $base = $loc['name'];
         if (!wp_mkdir_p($dir) || !is_writable($dir)) {
             return self::fail('Cannot write to ' . $dir);
         }
@@ -583,9 +648,15 @@ final class Page_Capture_Shortcode
     }
 
     /** Convert PNG to JPG (GD, then Imagick). Falls back to serving the PNG. */
-    private static function store_image($png, $dir, $quality, $base = self::BASENAME)
+    private static function store_image($png, $dir, $quality, $base)
     {
-        $quality = max(30, min(100, $quality));
+        $base = trim((string) $base);
+        $dir  = rtrim(str_replace('\\', '/', (string) $dir), '/');
+        if (!preg_match('/^[A-Za-z0-9._-]+$/', $base) || !self::path_is_uploads_subdir($dir)) {
+            return self::fail('Set an output folder and file name inside the uploads folder before capturing. The image is never saved in the uploads folder itself.');
+        }
+
+        $quality = max(30, min(100, (int) $quality));
         $size    = @getimagesize($png);
         if (!$size || $size[2] !== IMAGETYPE_PNG) {
             return self::fail('Chrome produced a file that is not a valid PNG.');
@@ -637,15 +708,25 @@ final class Page_Capture_Shortcode
         return self::finish($tmpname, $dir . '/' . $base . '.png', 'png', $size[0], $size[1], $base);
     }
 
-    private static function finish($tmpname, $final, $ext, $w, $h, $base = self::BASENAME)
+    private static function finish($tmpname, $final, $ext, $w, $h, $base)
     {
+        $base  = trim((string) $base);
+        $final = str_replace('\\', '/', (string) $final);
+        $dir   = rtrim(dirname($final), '/');
+        if (!preg_match('/^[A-Za-z0-9._-]+$/', $base) || !self::path_is_uploads_subdir($dir)) {
+            if (is_string($tmpname) && $tmpname !== '') {
+                @unlink($tmpname);
+            }
+            return self::fail('Set an output folder and file name inside the uploads folder before capturing. The image is never saved in the uploads folder itself.');
+        }
+
         @chmod($tmpname, 0644);
         if (!@rename($tmpname, $final)) {
             @unlink($tmpname);
             return self::fail('Could not move the new image into place.');
         }
         // Remove the other format so only one file is ever served.
-        $other = dirname($final) . '/' . $base . ($ext === 'jpg' ? '.png' : '.jpg');
+        $other = $dir . '/' . $base . ($ext === 'jpg' ? '.png' : '.jpg');
         if (is_file($other)) {
             @unlink($other);
         }
@@ -880,12 +961,16 @@ final class Page_Capture_Shortcode
     /* ------------------------------------------------------------------ */
 
     /**
-     * Clean an output folder relative to uploads. Returns '' for uploads itself, or null if unsafe.
+     * Clean an output folder relative to uploads.
+     * Returns '' when blank, or null if the value is not a safe relative path.
      * Allowed: letters, digits, dot, dash, underscore, with "/" between folders.
-     * No "..", no absolute paths, no drive letters.
+     * No "..", no absolute paths, no drive letters. Blank is not the uploads folder itself.
      */
     public static function clean_output_dir($in)
     {
+        if (!is_scalar($in)) {
+            return null;
+        }
         $in = trim(str_replace('\\', '/', wp_unslash((string) $in)));
         if (strpos($in, "\0") !== false || preg_match('#^[a-zA-Z]:#', $in)) {
             return null;
@@ -907,49 +992,57 @@ final class Page_Capture_Shortcode
         return implode('/', $parts);
     }
 
-    /** Clean an output file name (no folders; a .jpg/.png extension is dropped). Null if unsafe. */
+    /**
+     * Clean an output file name (no folders; a .jpg/.png extension is dropped).
+     * Returns '' when blank, or null if unsafe.
+     */
     public static function clean_output_name($in)
     {
-        $in = trim(wp_unslash((string) $in));
-        $in = preg_replace('/\.(jpe?g|png)$/i', '', $in);
-        if ($in === '' || $in === '.' || $in === '..' || !preg_match('/^[A-Za-z0-9._-]+$/', $in)) {
+        if (!is_scalar($in)) {
             return null;
         }
-        return $in;
+        $in = trim(wp_unslash((string) $in));
+        $stripped = preg_replace('/\.(jpe?g|png)$/i', '', $in);
+        if (!is_string($stripped)) {
+            return null;
+        }
+        if ($stripped === '') {
+            return '';
+        }
+        if ($stripped === '.' || $stripped === '..' || !preg_match('/^[A-Za-z0-9._-]+$/', $stripped)) {
+            return null;
+        }
+        return $stripped;
     }
 
     /**
-     * Resolve where the image is saved. Returns ['dir','url_base','name'] or null if the
-     * configured location is not inside the uploads folder.
+     * Resolve where the image is saved.
+     * Returns ['dir','url_base','name'] inside the uploads folder, or null when the
+     * folder or file name is blank or not a safe path. Never returns the uploads folder itself.
      */
     public static function output_location($o = null)
     {
         if ($o === null) {
             $o = self::options();
         }
-        $sub  = self::clean_output_dir($o['out_dir'] ?? self::SUBDIR);
-        $name = self::clean_output_name($o['out_name'] ?? self::BASENAME);
-        if ($sub === null || $name === null) {
+        $sub  = self::clean_output_dir($o['out_dir'] ?? '');
+        $name = self::clean_output_name($o['out_name'] ?? '');
+        if (!is_string($sub) || $sub === '' || !is_string($name) || $name === '') {
             return null;
         }
         $dirs     = wp_upload_dir(null, false);
-        $base     = rtrim(str_replace('\\', '/', $dirs['basedir']), '/');
-        $base_url = rtrim($dirs['baseurl'], '/');
-        $dir      = $sub === '' ? $base : $base . '/' . $sub;
-
-        // If the folder already exists, make sure a symlink doesn't point outside uploads.
-        $real_base = realpath($base);
-        $real_dir  = realpath($dir);
-        if ($real_base !== false && $real_dir !== false) {
-            $rb = rtrim(str_replace('\\', '/', $real_base), '/');
-            $rd = str_replace('\\', '/', $real_dir);
-            if ($rd !== $rb && strpos($rd . '/', $rb . '/') !== 0) {
-                return null;
-            }
+        $base     = isset($dirs['basedir']) ? rtrim(str_replace('\\', '/', (string) $dirs['basedir']), '/') : '';
+        $base_url = isset($dirs['baseurl']) ? rtrim((string) $dirs['baseurl'], '/') : '';
+        if ($base === '') {
+            return null;
+        }
+        $dir = $base . '/' . $sub;
+        if (!self::path_is_uploads_subdir($dir)) {
+            return null;
         }
         return [
             'dir'      => $dir,
-            'url_base' => $sub === '' ? $base_url : $base_url . '/' . $sub,
+            'url_base' => ($base_url === '' ? '' : $base_url . '/' . $sub),
             'name'     => $name,
         ];
     }
@@ -989,15 +1082,19 @@ final class Page_Capture_Shortcode
             'class' => '',
         ], $atts, 'page_capture');
 
+        $o   = self::options();
         $img = self::image_info();
         if (!$img) {
             if (current_user_can('manage_options')) {
+                if (self::required_settings_blank($o)) {
+                    return '<p><em>Page Capture Shortcode: set a page URL, output folder, and file name under Settings &rarr; Page Capture before capturing. Example: https://example.com/page/ saved as '
+                        . esc_html(self::example_output_path()) . '.</em></p>';
+                }
                 return '<p><em>Page Capture Shortcode: no image yet. Open Settings &rarr; Page Capture and press &ldquo;Refresh now&rdquo;.</em></p>';
             }
             return '';
         }
 
-        $o    = self::options();
         $tag  = '<img src="' . esc_url($img['url'] . '?v=' . $img['mtime']) . '"'
               . ' alt="' . esc_attr($a['alt']) . '"'
               . ($img['w'] && $img['h'] ? ' width="' . (int) $img['w'] . '" height="' . (int) $img['h'] . '"' : '')
@@ -1040,12 +1137,19 @@ final class Page_Capture_Shortcode
         $old = self::options();
         $out = $old;
 
-        $url   = isset($in['url']) ? esc_url_raw(trim((string) $in['url']), ['http', 'https']) : '';
-        $parts = $url ? wp_parse_url($url) : null;
-        if ($url && $parts && !empty($parts['host'])) {
-            $out['url'] = $url;
-        } else {
-            self::settings_error('pcs_url', 'The target URL must be a valid http or https address. The previous value was kept.');
+        if (array_key_exists('url', $in)) {
+            $raw = trim(is_scalar($in['url']) ? (string) $in['url'] : '');
+            if ($raw === '') {
+                $out['url'] = '';
+            } else {
+                $url   = esc_url_raw($raw, ['http', 'https']);
+                $parts = ($url !== '') ? wp_parse_url($url) : null;
+                if ($url !== '' && is_array($parts) && !empty($parts['host'])) {
+                    $out['url'] = $url;
+                } else {
+                    self::settings_error('pcs_url', 'The target URL must be a valid http or https address. The previous value was kept.');
+                }
+            }
         }
 
         $out['width']     = max(320, min(3840, (int) ($in['width'] ?? $old['width'])));
@@ -1136,6 +1240,16 @@ final class Page_Capture_Shortcode
         <div class="wrap">
             <h1>Page Capture Shortcode</h1>
 
+            <?php if (self::required_settings_blank($o)) : ?>
+                <div class="notice notice-warning">
+                    <p><strong>Setup needed.</strong> Set the page URL, output folder, and output file name before capturing.
+                        Nothing is written to the uploads folder until all three are filled in.
+                        Example: <code>https://example.com/page/</code> with folder <code><?php echo esc_html(self::SUBDIR); ?></code>
+                        and file name <code><?php echo esc_html(self::BASENAME); ?></code>
+                        saves <code><?php echo esc_html(self::example_output_path()); ?></code>.</p>
+                </div>
+            <?php endif; ?>
+
             <?php if (is_array($note)) : ?>
                 <div class="notice notice-<?php echo !empty($note['ok']) ? 'success' : 'error'; ?> is-dismissible">
                     <p><strong><?php echo !empty($note['ok']) ? 'Snapshot updated.' : 'Snapshot failed.'; ?></strong>
@@ -1162,8 +1276,13 @@ final class Page_Capture_Shortcode
                         echo '<br><a href="' . esc_url($img['url']) . '" target="_blank" rel="noopener">' . esc_html($img['url']) . '</a>';
                     } else {
                         echo 'none yet';
-                        if ($loc) {
-                            echo ' &middot; will be saved as <code>' . esc_html('uploads/' . ($o['out_dir'] !== '' ? trim($o['out_dir'], '/') . '/' : '') . $loc['name'] . '.jpg') . '</code>';
+                        $sub = self::clean_output_dir($o['out_dir'] ?? '');
+                        if ($loc && is_string($sub) && $sub !== '' && !empty($loc['name'])) {
+                            echo ' &middot; will be saved as <code>' . esc_html('wp-content/uploads/' . $sub . '/' . $loc['name'] . '.jpg') . '</code>';
+                        } elseif (self::required_settings_blank($o)) {
+                            echo ' &middot; set an output folder and file name before capturing (example: <code>' . esc_html(self::example_output_path()) . '</code>)';
+                        } else {
+                            echo ' &middot; the output folder or file name is not a safe path inside the uploads folder';
                         }
                     }
                     ?></td></tr>
@@ -1189,12 +1308,16 @@ final class Page_Capture_Shortcode
             <?php endif; ?>
 
             <h2>Settings</h2>
+            <p>Fill in the page URL, output folder, and output file name before capturing.
+                Example: <code>https://example.com/page/</code>, folder <code><?php echo esc_html(self::SUBDIR); ?></code>,
+                file name <code><?php echo esc_html(self::BASENAME); ?></code>
+                (saves <code><?php echo esc_html(self::example_output_path()); ?></code>).</p>
             <form method="post" action="options.php">
                 <?php settings_fields('page_capture_group'); ?>
                 <table class="form-table" role="presentation">
                     <tr><th scope="row"><label for="pcs_url">Page to capture</label></th>
-                        <td><input type="url" id="pcs_url" class="regular-text code" name="<?php echo esc_attr(self::OPT); ?>[url]" value="<?php echo esc_attr($o['url']); ?>">
-                            <p class="description">Must start with http:// or https://</p></td></tr>
+                        <td><input type="url" id="pcs_url" class="regular-text code" name="<?php echo esc_attr(self::OPT); ?>[url]" value="<?php echo esc_attr($o['url']); ?>" placeholder="https://example.com/page/">
+                            <p class="description">Required before capturing. A full http:// or https:// address, for example <code>https://example.com/page/</code>.</p></td></tr>
                     <tr><th scope="row">Window size</th>
                         <td><input type="number" min="320" max="3840" name="<?php echo esc_attr(self::OPT); ?>[width]" value="<?php echo (int) $o['width']; ?>" style="width:90px"> &times;
                             <input type="number" min="200" max="10000" name="<?php echo esc_attr(self::OPT); ?>[height]" value="<?php echo (int) $o['height']; ?>" style="width:90px"> px
@@ -1219,11 +1342,15 @@ final class Page_Capture_Shortcode
                         <td><input type="text" id="pcs_chrome" class="regular-text code" name="<?php echo esc_attr(self::OPT); ?>[chrome_path]" value="<?php echo esc_attr($o['chrome_path']); ?>" placeholder="<?php echo esc_attr($detect ?: '/usr/bin/chromium'); ?>">
                             <p class="description">Leave blank to auto-detect<?php echo $detect ? ' (' . esc_html($detect) . ')' : ''; ?>.</p></td></tr>
                     <tr><th scope="row"><label for="pcs_out_dir">Output folder</label></th>
-                        <td><code>wp-content/uploads/</code> <input type="text" id="pcs_out_dir" class="regular-text code" name="<?php echo esc_attr(self::OPT); ?>[out_dir]" value="<?php echo esc_attr($o['out_dir']); ?>" style="width:220px">
-                            <p class="description">Folder inside uploads (default <code><?php echo esc_html(self::SUBDIR); ?></code>). Leave blank to save in uploads itself. No &ldquo;..&rdquo; or absolute paths.</p></td></tr>
+                        <td><code>wp-content/uploads/</code> <input type="text" id="pcs_out_dir" class="regular-text code" name="<?php echo esc_attr(self::OPT); ?>[out_dir]" value="<?php echo esc_attr($o['out_dir']); ?>" placeholder="<?php echo esc_attr(self::SUBDIR); ?>" style="width:220px">
+                            <p class="description">Required before capturing. Folder inside uploads, for example <code><?php echo esc_html(self::SUBDIR); ?></code>.
+                                With file name <code><?php echo esc_html(self::BASENAME); ?></code> the image is <code><?php echo esc_html(self::example_output_path()); ?></code>.
+                                Letters, digits, dot, dash, and underscore only. No &ldquo;..&rdquo; or absolute paths. A blank folder is not written in the uploads folder itself.</p></td></tr>
                     <tr><th scope="row"><label for="pcs_out_name">Output file name</label></th>
-                        <td><input type="text" id="pcs_out_name" class="regular-text code" name="<?php echo esc_attr(self::OPT); ?>[out_name]" value="<?php echo esc_attr($o['out_name']); ?>" style="width:220px"> .jpg
-                            <p class="description">Without extension (default <code><?php echo esc_html(self::BASENAME); ?></code>). If no image library is available the file is saved as .png.</p></td></tr>
+                        <td><input type="text" id="pcs_out_name" class="regular-text code" name="<?php echo esc_attr(self::OPT); ?>[out_name]" value="<?php echo esc_attr($o['out_name']); ?>" placeholder="<?php echo esc_attr(self::BASENAME); ?>" style="width:220px"> .jpg
+                            <p class="description">Required before capturing. Name without an extension, for example <code><?php echo esc_html(self::BASENAME); ?></code>.
+                                Together with folder <code><?php echo esc_html(self::SUBDIR); ?></code> this saves <code><?php echo esc_html(self::example_output_path()); ?></code>.
+                                If no image library is available the file is saved as .png.</p></td></tr>
                 </table>
                 <?php submit_button('Save settings'); ?>
             </form>

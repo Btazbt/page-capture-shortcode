@@ -1,7 +1,7 @@
 === Page Capture Shortcode ===
 Contributors: Brian C Thompson
 Requires PHP: 7.4
-Stable tag: 1.1.2
+Stable tag: 1.1.3
 License: GPLv2 or later
 
 Keeps a picture of a web page up to date using headless Chrome and WP-Cron.
@@ -9,7 +9,9 @@ Keeps a picture of a web page up to date using headless Chrome and WP-Cron.
 Settings: Settings > Page Capture (URL, size, full page, JPG quality, interval, Refresh now, Chrome path,
 output folder and file name inside uploads).
 Shortcode: [page_capture link="1"]
-Output (default): wp-content/uploads/page-capture/page-capture.jpg (PNG if no image library is available)
+Output: set a folder and file name inside uploads before capturing, for example
+wp-content/uploads/page-capture/page-capture.jpg (PNG if no image library is available).
+A blank folder or file name is never written into the uploads folder itself.
 
 Full page: Chrome's --screenshot flag only captures the window. With "Full page" on, the plugin first
 opens the page through Chrome's DevTools pipe to read its real height, then takes the screenshot with a window
@@ -21,6 +23,12 @@ otherwise the whole cache is cleared. Filter page_capture_clear_page_cache (defa
 
 == Changelog ==
 
+= 1.1.3 =
+* Page URL, output folder, and output file name now start blank. Set all three before capturing.
+  Example: https://example.com/page/ saved to wp-content/uploads/page-capture/page-capture.jpg.
+* Sites that already saved these settings keep them. A blank folder or file name is not written
+  into the uploads folder itself.
+
 = 1.1.2 =
 * After a successful capture, clear the Jetpack Boost page cache when that module is on, so a cached
   page does not keep the previous image URL. Filter: page_capture_clear_page_cache.
@@ -28,7 +36,7 @@ otherwise the whole cache is cleared. Filter page_capture_clear_page_cache (defa
 = 1.1.1 =
 * Default output location is now wp-content/uploads/page-capture/page-capture.jpg.
   Sites that saved their own output folder and file name keep them.
-* Removed the [simplepints_snapshot] shortcode alias. Use [page_capture].
+* Removed the earlier shortcode alias. Use [page_capture].
 * Removed the migration code that copied settings from the earlier plugin.
 
 = 1.1.0 =
