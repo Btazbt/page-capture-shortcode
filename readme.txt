@@ -1,7 +1,7 @@
 === Page Capture Shortcode ===
 Contributors: Brian C Thompson
 Requires PHP: 7.4
-Stable tag: 1.1.3
+Stable tag: 1.1.4
 License: GPLv2 or later
 
 Keeps a picture of a web page up to date using headless Chrome and WP-Cron.
@@ -22,6 +22,11 @@ cache module is on. Pages that contain [page_capture] are cleared on their own w
 otherwise the whole cache is cleared. Filter page_capture_clear_page_cache (default true) turns this off.
 
 == Changelog ==
+
+= 1.1.4 =
+* Capture lock acquire, stale-lock recovery, and release now clear a leftover
+  page_capture_lock value from the object cache when the matching options-table
+  row is already gone, so a stale lock cannot block scheduled or manual captures.
 
 = 1.1.3 =
 * Page URL, output folder, and output file name now start blank. Set all three before capturing.
