@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Page Capture Shortcode
  * Description:       Keeps a fresh picture of a web page by calling headless Chrome from WP-Cron. Show it with [page_capture].
- * Version:           1.1.3
+ * Version:           1.1.4
  * Requires PHP:      7.4
  * Author:            Brian C Thompson
  * License:           GPL-2.0-or-later
@@ -117,7 +117,7 @@ final class Page_Capture_Shortcode
     {
         wp_clear_scheduled_hook(self::HOOK);
         wp_clear_scheduled_hook(self::HOOK_FIRST);
-        delete_option(self::LOCK);
+        self::clear_lock();
     }
 
     public static function cron_schedules($schedules)
@@ -168,14 +168,59 @@ final class Page_Capture_Shortcode
     /* Locking (atomic via add_option)                                     */
     /* ------------------------------------------------------------------ */
 
+    /**
+     * Drop the capture lock from the options table and from the object cache.
+     *
+     * delete_option() returns false without touching the cache when the
+     * options table has no matching row. A leftover page_capture_lock value
+     * in a persistent object cache (Redis, Memcached) would then make every
+     * later add_option() / get_option() keep seeing a lock that is already gone.
+     */
+    private static function clear_lock()
+    {
+        delete_option(self::LOCK);
+        self::forget_lock_cache();
+    }
+
+    /**
+     * Remove page_capture_lock from the options cache group, including a copy
+     * stored in alloptions, and drop a notoptions flag that would hide the
+     * real database state from the next get_option() / add_option() call.
+     */
+    private static function forget_lock_cache()
+    {
+        wp_cache_delete(self::LOCK, 'options');
+
+        $alloptions = wp_cache_get('alloptions', 'options');
+        if (is_array($alloptions) && array_key_exists(self::LOCK, $alloptions)) {
+            unset($alloptions[self::LOCK]);
+            wp_cache_set('alloptions', $alloptions, 'options');
+        }
+
+        $notoptions = wp_cache_get('notoptions', 'options');
+        if (is_array($notoptions) && isset($notoptions[self::LOCK])) {
+            unset($notoptions[self::LOCK]);
+            wp_cache_set('notoptions', $notoptions, 'options');
+        }
+    }
+
     private static function acquire_lock()
     {
         if (add_option(self::LOCK, time(), '', 'no')) {
             return true;
         }
+
+        // add_option() trusts get_option(), which can return a leftover cache
+        // value after the database row is already gone. Refresh the cache and
+        // try once more before treating the lock as held.
+        self::forget_lock_cache();
+        if (add_option(self::LOCK, time(), '', 'no')) {
+            return true;
+        }
+
         $started = (int) get_option(self::LOCK, 0);
         if ($started && (time() - $started) > self::LOCK_TTL) {
-            delete_option(self::LOCK);
+            self::clear_lock();
             return (bool) add_option(self::LOCK, time(), '', 'no');
         }
         return false;
@@ -183,7 +228,7 @@ final class Page_Capture_Shortcode
 
     private static function release_lock()
     {
-        delete_option(self::LOCK);
+        self::clear_lock();
     }
 
     /* ------------------------------------------------------------------ */
